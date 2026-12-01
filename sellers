@@ -1,0 +1,35 @@
+users (
+  id, name, email, password_hash, role, -- client أو seller
+  phone, country, created_at
+)
+
+seller_profiles (
+  id, user_id, title, bio, skills, hourly_rate,
+  rating, completed_jobs, response_time
+)
+
+services (
+  id, seller_id, title, description, category,
+  price, delivery_days, images, is_active
+)
+
+orders (
+  id, client_id, service_id, seller_id,
+  status, amount, commission, requirements,
+  delivery_date, created_at
+)
+
+messages (
+  id, order_id, sender_id, content, attachment_url,
+  created_at
+)
+
+reviews (
+  id, order_id, client_id, seller_id,
+  rating, comment, created_at
+)
+
+payouts (
+  id, seller_id, order_id, gross_amount,
+  commission, net_amount, status, created_at
+)
