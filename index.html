@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>برنامج الموزعين - عدن</title>
+<style>
+body{font-family:Arial;background:#f1f5f9;margin:0;padding:10px}
+h1{text-align:center;background:#0f766e;color:#fff;padding:15px;border-radius:12px}
+.card{background:#fff;padding:15px;border-radius:12px;margin:10px 0}
+input,select,button{width:100%;padding:12px;margin:5px 0;border:1px solid #ddd;border-radius:8px;font-size:16px}
+button{background:#0f766e;color:#fff;border:none;font-weight:bold}
+.menu{display:flex;gap:5px;flex-wrap:wrap}
+.menu button{background:#334155}
+.menu button.active{background:#0f766e}
+</style>
+</head>
+<body>
+<h1>برنامج الموزعين - عدن</h1>
+<div class="menu">
+<button onclick="show('dash',this)" class="active">لوحة التحكم</button>
+<button onclick="show('sales',this)">الموزعين</button>
+<button onclick="show('cust',this)">العملاء</button>
+<button onclick="show('debt',this)">الديون</button>
+<button onclick="show('pay',this)">التحصيل</button>
+<button onclick="show('route',this)">خط السير</button>
+</div>
+<div id="dash" class="card"><h3>لوحة التحكم</h3><p id="stats"></p></div>
+<div id="sales" class="card" style="display:none"><h3>إضافة موزع</h3>
+<input id="s_name" placeholder="اسم الموزع"><input id="s_phone" placeholder="الهاتف"><input id="s_area" placeholder="المنطقة">
+<button onclick="addSales()">حفظ الموزع</button><div id="salesList"></div></div>
+<div id="cust" class="card" style="display:none"><h3>إضافة عميل</h3>
+<input id="c_name" placeholder="اسم العميل"><input id="c_phone" placeholder="الهاتف"><input id="c_area" placeholder="المنطقة">
+<select id="c_sales"></select><input id="c_limit" type="number" placeholder="حد الائتمان">
+<button onclick="addCust()">حفظ العميل</button><div id="custList"></div></div>
+<div id="debt" class="card" style="display:none"><h3>إضافة دين</h3>
+<select id="d_cust"></select><input id="d_amt" type="number" placeholder="مبلغ الدين"><input id="d_date" type="date">
+<button onclick="addDebt()">حفظ الدين</button><div id="debtList"></div></div>
+<div id="pay" class="card" style="display:none"><h3>تسجيل تحصيل</h3>
+<select id="p_debt"></select><input id="p_amt" type="number" placeholder="المبلغ المحصل">
+<button onclick="addPay()">تسجيل التحصيل</button><div id="payList"></div></div>
+<div id="route" class="card" style="display:none"><h3>خط السير</h3>
+<input id="r_date" type="date"><select id="r_sales"></select><select id="r_cust"></select><input id="r_note" placeholder="ملاحظة">
+<button onclick="addRoute()">حفظ خط السير</button><div id="routeList"></div></div>
+<script>
+let DB=JSON.parse(localStorage.getItem('dist')||'{"sales":[],"cust":[],"debt":[],"pay":[],"route":[]}');
+function save(){localStorage.setItem('dist',JSON.stringify(DB));render()}
+function show(id,btn){document.querySelectorAll('.card').forEach(e=>e.style.display='none');document.getElementById(id).style.display='block';document.querySelectorAll('.menu button').forEach(b=>b.classList.remove('active'));btn.classList.add('active')}
+function addSales(){DB.sales.push({n:s_name.value,p:s_phone.value,a:s_area.value});save();alert('تم حفظ الموزع')}
+function addCust(){DB.cust.push({n:c_name.value,p:c_phone.value,a:c_area.value,s:c_sales.value,l:c_limit.value});save();alert('تم حفظ العميل')}
+function addDebt(){DB.debt.push({c:d_cust.value,amt:+d_amt.value,date:d_date.value,paid:0});save()}
+function addPay(){let i=p_debt.value;DB.debt[i].paid+= +p_amt.value;DB.pay.push({d:DB.debt[i].c,amt:p_amt.value,date:new Date().toLocaleDateString()});save()}
+function addRoute(){DB.route.push({date:r_date.value,s:r_sales.value,c:r_cust.value,note:r_note.value});save()}
+function render(){
+let tot=DB.debt.reduce((a,b)=>a+b.amt,0),paid=DB.debt.reduce((a,b)=>a+b.paid,0);
+stats.innerHTML='عدد الموزعين: '+DB.sales.length+' | عدد العملاء: '+DB.cust.length+' | إجمالي الديون: '+tot+' | المتبقي: '+(tot-paid);
+salesList.innerHTML=DB.sales.map(s=>'<p>'+s.n+' - '+s.a+' - '+s.p+'</p>').join('');
+custList.innerHTML=DB.cust.map(c=>'<p>'+c.n+' - '+c.a+' - موزعه: '+c.s+'</p>').join('');
+debtList.innerHTML=DB.debt.map(d=>'<p>'+d.c+' - المبلغ: '+d.amt+' - المدفوع: '+d.paid+' - المتبقي: '+(d.amt-d.paid)+' - '+d.date+'</p>').join('');
+payList.innerHTML=DB.pay.map(p=>'<p>'+p.d+' - '+p.amt+' - '+p.date+'</p>').join('');
+routeList.innerHTML=DB.route.map(r=>'<p>'+r.date+' - '+r.s+' - '+r.c+' - '+r.note+'</p>').join('');
+c_sales.innerHTML=DB.sales.map(s=>'<option>'+s.n+'</option>').join('');
+r_sales.innerHTML=c_sales.innerHTML;
+d_cust.innerHTML=DB.cust.map(c=>'<option>'+c.n+'</option>').join('');
+r_cust.innerHTML=d_cust.innerHTML;
+p_debt.innerHTML=DB.debt.map((d,i)=>'<option value="'+i+'">'+d.c+' - المتبقي '+(d.amt-d.paid)+'</option>').join('');
+}
+render();
+</script>
+</body>
+</html>
