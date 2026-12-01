@@ -1,35 +1,221 @@
-users (
-  id, name, email, password_hash, role, -- client أو seller
-  phone, country, created_at
-)
+import sqlite3
+from datetime import date, timedelta
+import pandas as pd
+import streamlit as st
 
-seller_profiles (
-  id, user_id, title, bio, skills, hourly_rate,
-  rating, completed_jobs, response_time
-)
+DB = "distributors.db"
 
-services (
-  id, seller_id, title, description, category,
-  price, delivery_days, images, is_active
-)
+def db():
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    return conn
 
-orders (
-  id, client_id, service_id, seller_id,
-  status, amount, commission, requirements,
-  delivery_date, created_at
-)
+def init():
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS salesmen(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT,
+            area TEXT
+        );
+        CREATE TABLE IF NOT EXISTS customers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            phone TEXT,
+            area TEXT,
+            salesman_id INTEGER,
+            credit_limit REAL DEFAULT 0,
+            FOREIGN KEY(salesman_id) REFERENCES salesmen(id)
+        );
+        CREATE TABLE IF NOT EXISTS debts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER NOT NULL,
+            amount REAL NOT NULL,
+            paid REAL DEFAULT 0,
+            due_date TEXT,
+            created_at TEXT DEFAULT CURRENT_DATE,
+            note TEXT,
+            FOREIGN KEY(customer_id) REFERENCES customers(id)
+        );
+        CREATE TABLE IF NOT EXISTS payments(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            debt_id INTEGER NOT NULL,
+            amount REAL NOT NULL,
+            paid_at TEXT DEFAULT CURRENT_DATE,
+            note TEXT,
+            FOREIGN KEY(debt_id) REFERENCES debts(id)
+        );
+        CREATE TABLE IF NOT EXISTS routes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            route_date TEXT NOT NULL,
+            salesman_id INTEGER NOT NULL,
+            customer_id INTEGER NOT NULL,
+            visit_order INTEGER,
+            status TEXT DEFAULT 'لم تتم',
+            reason TEXT,
+            collected REAL DEFAULT 0,
+            sales REAL DEFAULT 0,
+            note TEXT,
+            FOREIGN KEY(salesman_id) REFERENCES salesmen(id),
+            FOREIGN KEY(customer_id) REFERENCES customers(id)
+        );
+        """)
+init()
 
-messages (
-  id, order_id, sender_id, content, attachment_url,
-  created_at
-)
+st.set_page_config(page_title="برنامج الموزعين", layout="wide")
+st.title("برنامج إدارة الموزعين - العملاء والديون وخط السير")
 
-reviews (
-  id, order_id, client_id, seller_id,
-  rating, comment, created_at
-)
+menu = st.sidebar.radio("القائمة", ["لوحة التحكم","الموزعون","العملاء","الديون","التحصيل","خط السير","التقارير"])
 
-payouts (
-  id, seller_id, order_id, gross_amount,
-  commission, net_amount, status, created_at
-)
+def df(sql, params=()):
+    with db() as c:
+        return pd.read_sql_query(sql, c, params=params)
+
+if menu == "لوحة التحكم":
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric("عدد العملاء", df("SELECT COUNT(*) n FROM customers").iloc[0]["n"])
+    with c2:
+        st.metric("عدد الموزعين", df("SELECT COUNT(*) n FROM salesmen").iloc[0]["n"])
+    with c3:
+        total = df("SELECT SUM(amount) s, SUM(paid) p FROM debts").iloc[0]
+        st.metric("إجمالي الديون", f"{(total['s'] or 0):,.2f}")
+    with c4:
+        remaining = (total["s"] or 0) - (total["p"] or 0)
+        st.metric("المتبقي من الديون", f"{remaining:,.2f}")
+    st.subheader("الديون المتأخرة")
+    late = df("""
+        SELECT cu.name AS العميل, sm.name AS الموزع, d.amount AS المبلغ, d.paid AS المدفوع,
+        (d.amount - d.paid) AS المتبقي, d.due_date AS الاستحقاق
+        FROM debts d JOIN customers cu ON cu.id = d.customer_id
+        LEFT JOIN salesmen sm ON sm.id = cu.salesman_id
+        WHERE d.due_date < ? AND d.amount > d.paid ORDER BY d.due_date
+    """, (date.today().isoformat(),))
+    st.dataframe(late, use_container_width=True)
+
+elif menu == "الموزعون":
+    st.subheader("إضافة موزع")
+    with st.form("add_salesman"):
+        name = st.text_input("اسم الموزع")
+        phone = st.text_input("الهاتف")
+        area = st.text_input("منطقة العمل")
+        if st.form_submit_button("حفظ") and name:
+            with db() as c:
+                c.execute("INSERT INTO salesmen(name, phone, area) VALUES (?, ?, ?)", (name, phone, area))
+            st.success("تم حفظ الموزع")
+    st.dataframe(df("SELECT * FROM salesmen"), use_container_width=True)
+
+elif menu == "العملاء":
+    salesmen = df("SELECT id, name FROM salesmen")
+    st.subheader("إضافة عميل")
+    with st.form("add_customer"):
+        name = st.text_input("اسم العميل")
+        phone = st.text_input("الهاتف")
+        area = st.text_input("المنطقة")
+        salesman = st.selectbox("الموزع المسؤول", salesmen["name"].tolist() if len(salesmen) else [])
+        credit_limit = st.number_input("حد الائتمان", min_value=0.0, value=0.0)
+        if st.form_submit_button("حفظ") and name and len(salesmen):
+            salesman_id = int(salesmen[salesmen["name"] == salesman].iloc[0]["id"])
+            with db() as c:
+                c.execute("INSERT INTO customers(name, phone, area, salesman_id, credit_limit) VALUES (?, ?, ?, ?, ?)", (name, phone, area, salesman_id, credit_limit))
+            st.success("تم حفظ العميل")
+    st.subheader("قائمة العملاء")
+    customers = df("""
+        SELECT cu.id, cu.name, cu.phone, cu.area, sm.name AS الموزع, cu.credit_limit,
+        IFNULL((SELECT SUM(amount - paid) FROM debts d WHERE d.customer_id = cu.id), 0) AS الدين
+        FROM customers cu LEFT JOIN salesmen sm ON sm.id = cu.salesman_id
+    """)
+    st.dataframe(customers, use_container_width=True)
+
+elif menu == "الديون":
+    customers = df("SELECT id, name FROM customers")
+    st.subheader("إضافة دين")
+    with st.form("add_debt"):
+        customer = st.selectbox("العميل", customers["name"].tolist() if len(customers) else [])
+        amount = st.number_input("مبلغ الدين", min_value=0.0)
+        due_date = st.date_input("تاريخ الاستحقاق", value=date.today() + timedelta(days=30))
+        note = st.text_input("ملاحظة")
+        if st.form_submit_button("حفظ الدين") and customer and amount > 0:
+            customer_id = int(customers[customers["name"] == customer].iloc[0]["id"])
+            with db() as c:
+                c.execute("INSERT INTO debts(customer_id, amount, due_date, note) VALUES (?, ?, ?, ?)", (customer_id, amount, due_date.isoformat(), note))
+            st.success("تم إضافة الدين")
+    st.subheader("سجل الديون")
+    debts = df("""
+        SELECT d.id, cu.name AS العميل, d.amount AS المبلغ, d.paid AS المدفوع,
+        (d.amount - d.paid) AS المتبقي, d.due_date AS الاستحقاق, d.created_at AS التاريخ, d.note AS ملاحظة,
+        CASE WHEN d.amount > d.paid AND d.due_date < date('now') THEN 'متأخر' WHEN d.amount > d.paid THEN 'مفتوح' ELSE 'مسدد' END AS الحالة
+        FROM debts d JOIN customers cu ON cu.id = d.customer_id ORDER BY d.due_date
+    """)
+    st.dataframe(debts, use_container_width=True)
+
+elif menu == "التحصيل":
+    open_debts = df("""
+        SELECT d.id, cu.name AS customer, (d.amount - d.paid) AS remaining
+        FROM debts d JOIN customers cu ON cu.id = d.customer_id WHERE d.amount > d.paid
+    """)
+    st.subheader("تسجيل تحصيل")
+    if len(open_debts):
+        choices = open_debts.apply(lambda row: f"{row['id']} - {row['customer']} - المتبقي {row['remaining']:,.2f}", axis=1).tolist()
+        selected = st.selectbox("اختر الدين", choices)
+        amount = st.number_input("المبلغ المحصل", min_value=0.0)
+        if st.button("تسجيل التحصيل") and amount > 0:
+            debt_id = int(selected.split(" - ")[0])
+            with db() as c:
+                c.execute("UPDATE debts SET paid = paid + ? WHERE id = ?", (amount, debt_id))
+                c.execute("INSERT INTO payments(debt_id, amount) VALUES (?, ?)", (debt_id, amount))
+            st.success("تم تسجيل التحصيل")
+    else:
+        st.info("لا توجد ديون مفتوحة")
+    st.subheader("سجل التحصيلات")
+    payments = df("""
+        SELECT p.id, cu.name AS العميل, p.amount AS المبلغ, p.paid_at AS التاريخ, p.note AS ملاحظة
+        FROM payments p JOIN debts d ON d.id = p.debt_id JOIN customers cu ON cu.id = d.customer_id ORDER BY p.id DESC
+    """)
+    st.dataframe(payments, use_container_width=True)
+
+elif menu == "خط السير":
+    salesmen = df("SELECT id, name FROM salesmen")
+    customers = df("SELECT id, name, area FROM customers")
+    st.subheader("إنشاء خط سير")
+    if len(salesmen) and len(customers):
+        with st.form("add_route"):
+            route_date = st.date_input("تاريخ الزيارة", value=date.today())
+            salesman = st.selectbox("الموزع", salesmen["name"].tolist())
+            customer = st.selectbox("العميل", customers["name"].tolist())
+            visit_order = st.number_input("ترتيب الزيارة", min_value=1, value=1)
+            note = st.text_input("ملاحظة")
+            if st.form_submit_button("حفظ خط السير"):
+                salesman_id = int(salesmen[salesmen["name"] == salesman].iloc[0]["id"])
+                customer_id = int(customers[customers["name"] == customer].iloc[0]["id"])
+                with db() as c:
+                    c.execute("INSERT INTO routes(route_date, salesman_id, customer_id, visit_order, note) VALUES (?, ?, ?, ?, ?)", (route_date.isoformat(), salesman_id, customer_id, visit_order, note))
+                st.success("تم حفظ خط السير")
+    st.subheader("خطوط السير")
+    routes = df("""
+        SELECT r.id, r.route_date AS التاريخ, sm.name AS الموزع, cu.name AS العميل, r.visit_order AS الترتيب, r.status AS الحالة, r.collected AS المحصل, r.sales AS المبيعات, r.note AS ملاحظة
+        FROM routes r JOIN salesmen sm ON sm.id = r.salesman_id JOIN customers cu ON cu.id = r.customer_id ORDER BY r.route_date, r.visit_order
+    """)
+    st.dataframe(routes, use_container_width=True)
+
+elif menu == "التقارير":
+    st.subheader("تقرير الموزعين")
+    rep1 = df("""
+        SELECT sm.name AS الموزع, COUNT(cu.id) AS عدد_العملاء,
+        IFNULL((SELECT SUM(amount-paid) FROM debts d JOIN customers c ON c.id=d.customer_id WHERE c.salesman_id=sm.id),0) AS إجمالي_الديون_المتبقية
+        FROM salesmen sm LEFT JOIN customers cu ON cu.salesman_id=sm.id GROUP BY sm.id
+    """)
+    st.dataframe(rep1, use_container_width=True)
+    st.subheader("تقرير العملاء الأعلى دين")
+    rep2 = df("""
+        SELECT cu.name AS العميل, sm.name AS الموزع, SUM(d.amount-d.paid) AS المتبقي
+        FROM debts d JOIN customers cu ON cu.id=d.customer_id LEFT JOIN salesmen sm ON sm.id=cu.salesman_id
+        GROUP BY cu.id ORDER BY المتبقي DESC LIMIT 20
+    """)
+    st.dataframe(rep2, use_container_width=True)
+    st.subheader("تقرير التحصيلات اليومية")
+    rep3 = df("""
+        SELECT p.paid_at AS التاريخ, SUM(p.amount) AS إجمالي_التحصيل, COUNT(*) AS عدد_الدفعات FROM payments p GROUP BY p.paid_at ORDER BY p.paid_at DESC
+    """)
+    st.dataframe(rep3, use_container_width=True)
